@@ -58,7 +58,14 @@ models/           model.keras, preprocessor.joblib, metadata.json
 ```
 - `.gitattributes` contains `*.ipynb linguist-documentation`, so GitHub leaves notebooks out of the language stats.
 
+## 7. Web UI design resources
+- Mositionsite: visual style reference for the pages.
+- AnimMasterLib: animations.
+- Uiverse.io and Lucian UX/UI: ready-made UI elements (buttons, cards, inputs).
+- NameThatUI: identifying UI component names.
+- Pages: `app/templates/homepage.html` + `app/static/homepage.css` (hotel introduction), served by FastAPI (Jinja2Templates + StaticFiles).
+
 ## Next steps
 - Optional tuning: feature engineering (total_nights, total_guests, adr_per_person) and hyperparameter tuning.
-- Step 5: a FastAPI service (`app/`) built on `src.predict`.
+- Step 5: FastAPI prediction endpoint built on `src.predict` (homepage already served by `app/main.py`; run `python -m uvicorn app.main:app --reload`).
 - Step 6: AWS deployment (EC2 + ECR + S3 + IAM + CloudWatch).
