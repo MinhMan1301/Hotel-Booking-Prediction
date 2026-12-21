@@ -1,0 +1,6 @@
+model,auc_mean,auc_std,f1_mean,fit_time_s
+HistGradientBoosting,0.9076,0.0014,0.6961,2.0815
+Keras MLP,0.9054,0.0016,0.6932,11.513
+RandomForest,0.9032,0.0007,0.693,3.0748
+ExtraTrees,0.8849,0.0016,0.6754,5.8437
+LogisticRegression,0.8495,0.0022,0.5734,1.7821
