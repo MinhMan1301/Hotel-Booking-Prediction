@@ -1,12 +1,64 @@
-Ghi chép từng bước (để dựng README cuối cùng)
-Man làm từng bước và gửi lại những gì đã làm; Claude tóm tắt vào đây. Khi dự án xong, README sẽ được dựng từ các mục này.
+# StayGuard: notes for the final README
 
-Bước 1: Chia dữ liệu (đã có trong repo)
-Dữ liệu: Kaggle mojtaba142/hotel-booking, lưu ở data/raw/hotel_booking.csv (khoảng 119 nghìn dòng, 36 cột).
-src/data.py chia 80/20 có phân tầng theo is_canceled (random_state=42), ghi ra data/processed/train.csv và test.csv. Chạy bằng app/main.py.
-Bước 2: Khám phá dữ liệu (đã có trong repo)
-notebooks/explore.ipynb: thống kê mô tả, giá trị thiếu, phân bố nhãn (khoảng 37% hủy), ngoại lai (IQR và z-score), tương quan, cột định danh và cột rò rỉ.
-Kết luận: bỏ company (94,3% thiếu); bỏ name, email, phone-number (định danh); bỏ reservation_status, reservation_status_date (rò rỉ nhãn).
-Bước 3: Tiền xử lý (features)
-src/features.py chỉ chứa hàm: prepare (agent thành chuỗi, trống thì "none"; country trống thì "unknown"; children trống thì 0), build_preprocessor (ColumnTransformer: cột số dùng median + StandardScaler; cột phân loại dùng OneHotEncoder với min_frequency=50 để gom nhóm hiếm và handle_unknown), fit_and_save, transform_and_save.
-app/main.py gọi lần lượt: chia dữ liệu, fit preprocessor CHỈ trên train và lưu vào models/preprocessor.joblib, transform train/test thành data/processed/*_features.csv (182 feature + is_canceled).
+A running summary of what has been done, updated after each step. The final README will be written from this file.
+
+## 0. Overview
+- Problem: predict whether a hotel booking will be canceled (`is_canceled`, binary classification).
+- Data: Kaggle mojtaba142/hotel-booking (~119k rows, 36 columns), ~37% canceled.
+- Goal: a full ML lifecycle covering EDA, model selection, a Keras MLP, FastAPI, and AWS deployment.
+- Repo: github.com/MinhMan1301/Hotel-Booking-Prediction
+
+## 1. Data split (`src/data.py`)
+- Load the raw data and drop identity columns (name, email, phone-number, credit_card), leakage columns (reservation_status, reservation_status_date, assigned_room_type, booking_changes), and `company` (94% missing).
+- Fix invalid values: drop bookings with 0 guests and rows with adr < 0 or ≥ 1000, and map meal "Undefined" to "SC". Then drop duplicate rows.
+- 80/20 split stratified on `is_canceled` (random_state=42), saved to `data/processed/train.csv` and `test.csv`.
+
+## 2. EDA (`notebooks/explore.ipynb`, train only)
+- Covers the data dictionary, structure, missing values, target distribution, outliers (IQR, z-score), correlation (6.1 numerical, 6.2 categorical by cancel rate), identity and leakage columns, duplicates, and invalid values.
+- Key findings: deposit_type "Non Refund" has a 99.4% cancel rate, the Groups market segment 61%, and City Hotel 42% vs Resort 28%. `agent` (327 values) and `country` (172 values) have high cardinality. `agent` is 13.6% missing, meaning the booking had no agent, so it is filled with "none". About 27% of rows are duplicates once the columns are dropped.
+
+## 3. Preprocessing (`src/features.py`)
+- `prepare`: casts `agent` to string (missing becomes "none"), fills missing `country` with "unknown" and missing `children` with 0.
+- `build_preprocessor`: a ColumnTransformer. Numerical columns use SimpleImputer(median) and StandardScaler. Categorical columns use SimpleImputer and OneHotEncoder(min_frequency=50, handle_unknown="infrequent_if_exist"). The output has 182 features.
+- The preprocessor is fit on train only and test is only transformed. It is saved as `preprocessor.joblib` and reused by the API.
+
+## 4. Model selection (`experiments/experiments.ipynb`, train only, 5-fold CV)
+| Model | AUC | F1 | Fit time (s) |
+|---|---|---|---|
+| HistGradientBoosting | 0.9076 | 0.696 | 2.1 |
+| Keras MLP | 0.9054 | 0.693 | 11.5 |
+| RandomForest | 0.9032 | 0.693 | 3.1 |
+| ExtraTrees | 0.8849 | 0.675 | 5.8 |
+| LogisticRegression | 0.8495 | 0.573 | 1.8 |
+- Keras MLP was chosen because it matches the project goal and is on par with HistGB (within about 1 std). HistGB is kept as the baseline.
+- ROC AUC is the selection metric because it is threshold-independent, robust to the 37/63 class imbalance, and comparable across all models.
+
+## 5. Keras MLP training (`src/train.py`, `src/model.py`, `src/evaluate.py`)
+- Architecture: Dense 128 ReLU, Dropout 0.3, Dense 64 ReLU, Dropout 0.3, Dense 1 sigmoid. Adam (1e-3), binary crossentropy, batch size 512.
+- StratifiedKFold with 5 folds. The preprocessor is refit inside each fold to avoid leakage, and EarlyStopping monitors val_auc (patience 5).
+- Threshold: flagged bookings are reviewed by staff, so recall comes first. The threshold is the highest one that keeps out-of-fold recall ≥ 0.9, which gives about 0.20–0.21. It can be switched to F2 in the config.
+- The final model is trained on the full train set for the mean best epoch across folds (~21). Test is evaluated only once.
+- Results: CV AUC 0.905 ± 0.002. Test AUC 0.908, recall 0.90, precision 0.56, F1 0.69, F2 0.80, with ~44–46% of bookings flagged. The CV and test scores are close, so there is no sign of overfitting.
+- Artifacts in `models/`: `model.keras`, `preprocessor.joblib`, and `metadata.json` (features, threshold, version, metrics). All three come from the same training run and always ship together.
+
+## 6. Code structure (after refactor)
+```
+data/raw, data/processed
+notebooks/explore.ipynb
+experiments/experiments.ipynb, model_comparison.csv
+src/config.py     constants: paths, seed, columns, params, threshold rule
+src/data.py       load, clean, split
+src/features.py   prepare + preprocessor
+src/model.py      MLP architecture
+src/train.py      CV, full train, test, save   (python -m src.train)
+src/evaluate.py   metrics + threshold          (python -m src.evaluate)
+src/predict.py    load models/, predict        (python -m src.predict)
+src/monitor.py    prediction log + PSI drift   (python -m src.monitor)
+models/           model.keras, preprocessor.joblib, metadata.json
+```
+- `.gitattributes` contains `*.ipynb linguist-documentation`, so GitHub leaves notebooks out of the language stats.
+
+## Next steps
+- Optional tuning: feature engineering (total_nights, total_guests, adr_per_person) and hyperparameter tuning.
+- Step 5: a FastAPI service (`app/`) built on `src.predict`.
+- Step 6: AWS deployment (EC2 + ECR + S3 + IAM + CloudWatch).
