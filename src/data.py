@@ -1,14 +1,6 @@
-from pathlib import Path
 from sklearn.model_selection import train_test_split
 import pandas as pd
-
-ROOT = Path(__file__).resolve().parent.parent
-
-# Columns to drop (from EDA)
-ID_COLS = ["name", "email", "phone-number", "credit_card"]
-LEAK_COLS = ["reservation_status", "reservation_status_date", "assigned_room_type", "booking_changes"]
-MISSING_COLS = ["company"]
-DROP_COLS = ID_COLS + LEAK_COLS + MISSING_COLS
+from src.config import RAW_PATH, TRAIN_PATH, TEST_PATH, TARGET, SEED, TEST_SIZE, DROP_COLS
 
 
 # Read datasets
@@ -31,11 +23,12 @@ def clean(df):
     return df
 
 #Split datasets
-def split_and_save(raw_path, target):
-    df = clean(read_raw_csv(ROOT / raw_path))
+def split_and_save(raw_path=RAW_PATH, target=TARGET):
+    df = clean(read_raw_csv(raw_path))
     train, test = train_test_split(
-        df, test_size=0.2, random_state=42, stratify=df[target]
+        df, test_size=TEST_SIZE, random_state=SEED, stratify=df[target]
     )
-    train.to_csv(ROOT / "data/processed/train.csv", index=False)
-    test.to_csv(ROOT / "data/processed/test.csv", index=False)
+    TRAIN_PATH.parent.mkdir(parents=True, exist_ok=True)
+    train.to_csv(TRAIN_PATH, index=False)
+    test.to_csv(TEST_PATH, index=False)
     return train, test

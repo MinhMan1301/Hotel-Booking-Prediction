@@ -1,4 +1,7 @@
-from pathlib import Path
+import os
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"      # hide TF info/warning logs
+os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"     # hide oneDNN message
+
 from datetime import datetime, timezone
 import json
 import joblib
@@ -6,48 +9,17 @@ import numpy as np
 import pandas as pd
 import keras
 from sklearn.model_selection import StratifiedKFold
-from sklearn.metrics import (roc_auc_score, f1_score, fbeta_score, precision_score,
-                             recall_score, accuracy_score, confusion_matrix)
-from src.features import split_xy, build_preprocessor, NUM_COLS, CAT_COLS
-
-ROOT = Path(__file__).resolve().parent.parent
-SEED = 42
-EPOCHS = 50
-BATCH_SIZE = 512
-
-# Threshold rule: staff review flagged bookings -> missing a cancel (FN) costs more than a false alarm (FP)
-THRESHOLD_RULE = "recall"   # "recall" (reach RECALL_TARGET) or "f2" (F-beta with beta=2)
-RECALL_TARGET = 0.90
-
-
-# Keras MLP for binary classification
-def build_model(n_inputs):
-    model = keras.Sequential([
-        keras.Input(shape=(n_inputs,)),
-        keras.layers.Dense(128, activation="relu"),
-        keras.layers.Dropout(0.3),
-        keras.layers.Dense(64, activation="relu"),
-        keras.layers.Dropout(0.3),
-        keras.layers.Dense(1, activation="sigmoid"),
-    ])
-    model.compile(optimizer=keras.optimizers.Adam(1e-3), loss="binary_crossentropy",
-                  metrics=[keras.metrics.AUC(name="auc")])
-    return model
-
-
-# Pick the threshold on CV predictions (never on test)
-def best_threshold(y_true, proba, rule=THRESHOLD_RULE, recall_target=RECALL_TARGET):
-    grid = np.arange(0.05, 0.81, 0.01)
-    if rule == "recall":
-        # highest threshold that still reaches the recall target -> fewest bookings to review
-        ok = [t for t in grid if recall_score(y_true, proba >= t) >= recall_target]
-        return float(max(ok)) if ok else float(grid[0])
-    scores = [fbeta_score(y_true, proba >= t, beta=2) for t in grid]
-    return float(grid[np.argmax(scores)])
+from sklearn.metrics import roc_auc_score, f1_score
+from src.config import (TRAIN_PATH, TEST_PATH, MODELS_DIR, TARGET, SEED, N_SPLITS, EPOCHS,
+                        BATCH_SIZE, NUM_COLS, CAT_COLS, THRESHOLD_RULE, RECALL_TARGET)
+from src.data import split_and_save
+from src.features import split_xy, build_preprocessor
+from src.model import build_model
+from src.evaluate import best_threshold, evaluate
 
 
 # K-fold on train: preprocessor is fit inside each fold -> no leakage
-def cross_validate(X_train, y_train, n_splits=5):
+def cross_validate(X_train, y_train, n_splits=N_SPLITS):
     skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=SEED)
     oof = np.zeros(len(X_train))  # out-of-fold predictions
     fold_scores, best_epochs = [], []
@@ -81,27 +53,11 @@ def cross_validate(X_train, y_train, n_splits=5):
     return cv, oof, best_epochs
 
 
-# Metrics on test (evaluated only once, at the end)
-def evaluate(y_true, proba, threshold):
-    pred = (proba >= threshold).astype(int)
-    return {
-        "roc_auc": round(float(roc_auc_score(y_true, proba)), 4),
-        "accuracy": round(float(accuracy_score(y_true, pred)), 4),
-        "precision": round(float(precision_score(y_true, pred)), 4),
-        "recall": round(float(recall_score(y_true, pred)), 4),
-        "f1": round(float(f1_score(y_true, pred)), 4),
-        "f2": round(float(fbeta_score(y_true, pred, beta=2)), 4),
-        "flagged_rate": round(float(pred.mean()), 4),  # share of bookings staff must review
-        "confusion_matrix": confusion_matrix(y_true, pred).tolist(),
-    }
-
-
 # Full pipeline: CV -> refit on full train -> test once -> save artifacts
-def train_and_save(train_path="data/processed/train.csv",
-                   test_path="data/processed/test.csv", out_dir="models"):
+def train_and_save(train_path=TRAIN_PATH, test_path=TEST_PATH, out_dir=MODELS_DIR):
     keras.utils.set_random_seed(SEED)
-    X_train, y_train = split_xy(pd.read_csv(ROOT / train_path))
-    X_test, y_test = split_xy(pd.read_csv(ROOT / test_path))
+    X_train, y_train = split_xy(pd.read_csv(train_path))
+    X_test, y_test = split_xy(pd.read_csv(test_path))
 
     # 1. K-fold on train
     cv, oof, best_epochs = cross_validate(X_train, y_train)
@@ -120,13 +76,12 @@ def train_and_save(train_path="data/processed/train.csv",
     test_metrics = evaluate(y_test, model.predict(A_test, verbose=0).ravel(), threshold)
     print("Test:", json.dumps(test_metrics))
 
-    # 4. Save artifacts (used by the API)
-    out = ROOT / out_dir
-    out.mkdir(parents=True, exist_ok=True)
-    model.save(out / "model.keras")
-    joblib.dump(preprocessor, out / "preprocessor.joblib")
+    # 4. Save artifacts (used by predict.py and the API)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    model.save(out_dir / "model.keras")
+    joblib.dump(preprocessor, out_dir / "preprocessor.joblib")
     metadata = {
-        "target": "is_canceled",
+        "target": TARGET,
         "numeric_features": NUM_COLS,
         "categorical_features": CAT_COLS,
         "threshold": round(threshold, 2),
@@ -137,5 +92,11 @@ def train_and_save(train_path="data/processed/train.csv",
                "f1_mean": round(float(cv["f1"].mean()), 4)},
         "test_metrics": test_metrics,
     }
-    (out / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    (out_dir / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return model, preprocessor
+
+
+# Entry point: python -m src.train  (raw -> split -> train -> models/)
+if __name__ == "__main__":
+    split_and_save()
+    train_and_save()
